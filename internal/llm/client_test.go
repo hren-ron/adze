@@ -28,7 +28,7 @@ func TestChat(t *testing.T) {
 			t.Errorf("model = %q, want test-model", req.Model)
 		}
 
-		if len(req.Messages) == 1 || req.Messages[0].Content != "hello" {
+		if len(req.Messages) != 1 || req.Messages[0].Content != "hello" {
 			t.Errorf("messages = %+v", req.Messages)
 		}
 
@@ -37,7 +37,7 @@ func TestChat(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "", "test_model")
+	c := New(srv.URL, "", "test-model")
 
 	msg, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hello"}})
 	if err != nil {
