@@ -67,3 +67,40 @@ func TestChatHTTPError(t *testing.T) {
 		t.Errorf("expected error, got nil")
 	}
 }
+
+func TestChatResponses(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		body     string
+		wantErr  bool
+		wantText string
+	}{
+		{"ok", 200, `{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`, false, "hi"},
+		{"http 400", 400, `{"error":"bad"}`, true, ""},
+		{"http 500", 500, `oops`, true, ""},
+		{"no choices", 200, `{"choices":[]}`, true, ""},
+		{"not json", 200, `hello`, true, ""},
+		{"missing role", 200, `{"choices":[{"message":{"content":"hi"}}]}`, false, "hi"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			msg, err := New(srv.URL, "", "m").Chat(context.Background(),
+				[]Message{{Role: "user", Content: "x"}})
+
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if msg.Content != tc.wantText {
+				t.Errorf("content = %q, want %q", msg.Content, tc.wantText)
+			}
+		})
+	}
+}
