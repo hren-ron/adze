@@ -26,7 +26,7 @@ func runREPL(client *llm.Client, out io.Writer, timeout time.Duration) {
 		{Role: "system", Content: systemPrompt},
 	}
 
-	fmt.Fprintf(out, "adze - model %s - Ctrl-D to quit\n", client.Model)
+	fmt.Fprintf(out, "adze model %s /help for commands,  Ctrl-D to quit\n", client.Model)
 
 	for {
 		fmt.Fprint(out, "\n>")
@@ -36,22 +36,59 @@ func runREPL(client *llm.Client, out io.Writer, timeout time.Duration) {
 		}
 
 		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+
+		switch {
+		case line == "":
+			continue
+		case strings.HasPrefix(line, "/"):
+			var exit bool
+			history, exit = handleCommand(line, history, out)
+			if exit {
+				return
+			}
 			continue
 		}
 
 		history = append(history, llm.Message{Role: "user", Content: line})
 
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+
+		//fmt.Fprintf(out, "[sending %d messages]\n", len(history))
 		reply, error := client.Chat(ctx, history)
 		cancel()
 
 		if error != nil {
 			fmt.Fprintln(os.Stderr, "error:", error)
+			history = history[:len(history)-1]
 			continue
 		}
 
 		history = append(history, reply)
 		fmt.Fprintln(out, reply.Content)
 	}
+}
+
+// handleCommand applies a slash command. It returns the history to use from now on
+// and wehther the REPL should stop.
+func handleCommand(line string, history []llm.Message, out io.Writer) ([]llm.Message, bool) {
+
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return history, false
+	}
+
+	switch fields[0] {
+	case "/exit", "/quit":
+		return history, true
+	case "/clear":
+		fmt.Fprintln(out, "conversations cleared")
+		return history[:1], false
+	case "/help":
+		fmt.Fprintln(out, "/clear	start a new conversation")
+		fmt.Fprintln(out, "/help	show this help")
+		fmt.Fprintln(out, "/exit	quit (also /quit)")
+	default:
+		fmt.Fprintf(out, "unknown command: %q (try /help)\n", fields[0])
+	}
+	return history, false
 }
