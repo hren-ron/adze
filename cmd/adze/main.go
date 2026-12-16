@@ -46,7 +46,7 @@ func askOnce(client *llm.Client, question string, timeout time.Duration) error {
 
 	reply, err := client.Chat(ctx, []llm.Message{
 		{Role: "user", Content: question},
-	})
+	}, nil)
 	if err != nil {
 		return err
 	}

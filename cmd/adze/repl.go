@@ -54,7 +54,7 @@ func runREPL(client *llm.Client, out io.Writer, timeout time.Duration) {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 
 		//fmt.Fprintf(out, "[sending %d messages]\n", len(history))
-		reply, error := client.Chat(ctx, history)
+		reply, error := client.Chat(ctx, history, nil)
 		cancel()
 
 		if error != nil {

@@ -19,7 +19,10 @@ func TestChat(t *testing.T) {
 			t.Errorf("content-type = %q, want application/json", got)
 		}
 
-		var req chatRequest
+		var req struct {
+			chatRequest
+			Tools json.RawMessage `json:"tools"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("request body is not valid JSON: %v", err)
 		}
@@ -31,6 +34,9 @@ func TestChat(t *testing.T) {
 		if len(req.Messages) != 1 || req.Messages[0].Content != "hello" {
 			t.Errorf("messages = %+v", req.Messages)
 		}
+		if req.Tools != nil {
+			t.Errorf("tools = %s, want field omitted for text chat", req.Tools)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"choices":[{"message": {"role":"assistant", "content":"hi there"}, "finish_reason":"stop"}]}`)
@@ -39,7 +45,7 @@ func TestChat(t *testing.T) {
 
 	c := New(srv.URL, "", "test-model")
 
-	msg, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hello"}})
+	msg, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hello"}}, nil)
 	if err != nil {
 		t.Fatalf("chat returned an error: %v", err)
 	}
@@ -62,7 +68,7 @@ func TestChatHTTPError(t *testing.T) {
 	defer srv.Close()
 
 	c := New(srv.URL, "", "bad_model")
-	_, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}})
+	_, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil)
 	if err == nil {
 		t.Errorf("expected error, got nil")
 	}
@@ -93,7 +99,7 @@ func TestChatResponses(t *testing.T) {
 			defer srv.Close()
 
 			msg, err := New(srv.URL, "", "m").Chat(context.Background(),
-				[]Message{{Role: "user", Content: "x"}})
+				[]Message{{Role: "user", Content: "x"}}, nil)
 
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
@@ -102,5 +108,90 @@ func TestChatResponses(t *testing.T) {
 				t.Errorf("content = %q, want %q", msg.Content, tc.wantText)
 			}
 		})
+	}
+}
+
+func TestChatToolCalls(t *testing.T) {
+	const arguments = `{"path":"main.go"}`
+	const result = "1: package main\n(end of file)\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tools []struct {
+				Type     string `json:"type"`
+				Function struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Parameters  struct {
+						Type     string   `json:"type"`
+						Required []string `json:"required"`
+					} `json:"parameters"`
+				} `json:"function"`
+			} `json:"tools"`
+			Messages []map[string]json.RawMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if len(req.Tools) != 1 {
+			t.Errorf("len(tools) = %d, want 1", len(req.Tools))
+		} else {
+			tool := req.Tools[0]
+			if tool.Type != "function" || tool.Function.Name != "read_file" || tool.Function.Description != "Read a file." {
+				t.Errorf("tool = %+v", tool)
+			}
+			schema := tool.Function.Parameters
+			if schema.Type != "object" || len(schema.Required) != 1 || schema.Required[0] != "path" {
+				t.Errorf("parameters = %+v, want an object schema requiring path", schema)
+			}
+		}
+		switch len(req.Messages) {
+		case 1:
+			if req.Messages[0]["tool_calls"] != nil || req.Messages[0]["tool_call_id"] != nil {
+				t.Errorf("user message has tool fields: %s", req.Messages[0])
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":%q}}]}}]}`, arguments)
+		case 3:
+			if string(req.Messages[1]["role"]) != `"assistant"` || req.Messages[1]["tool_calls"] == nil {
+				t.Errorf("assistant message is missing its tool call: %s", req.Messages[1])
+			}
+			toolResult := req.Messages[2]
+			if string(toolResult["role"]) != `"tool"` || string(toolResult["tool_call_id"]) != `"call_1"` || string(toolResult["content"]) != fmt.Sprintf("%q", result) {
+				t.Errorf("unexpected tool message: %s", toolResult)
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"It declares package main."}}]}`)
+		default:
+			t.Errorf("unexpected message count %d", len(req.Messages))
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "", "test-model")
+	defs := []Tool{{Type: "function", Function: FunctionDef{
+		Name:        "read_file",
+		Description: "Read a file.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`),
+	}}}
+	history := []Message{{Role: "user", Content: "What is in main.go?"}}
+	ctx := context.Background()
+	reply, err := c.Chat(ctx, history, defs)
+	if err != nil {
+		t.Fatalf("send tool definitions: %v", err)
+	}
+	want := ToolCall{ID: "call_1", Type: "function", Function: FunctionCall{Name: "read_file", Arguments: arguments}}
+	if reply.Role != "assistant" || reply.Content != "" || len(reply.ToolCalls) != 1 || reply.ToolCalls[0] != want {
+		t.Fatalf("reply = %+v, want an assistant tool call %+v", reply, want)
+	}
+
+	// Feeding back one fixed result tests the wire format without an agent loop.
+	history = append(history, reply, Message{Role: "tool", ToolCallID: reply.ToolCalls[0].ID, Content: result})
+	reply, err = c.Chat(ctx, history, defs)
+	if err != nil {
+		t.Fatalf("send tool result: %v", err)
+	}
+	if reply.Content != "It declares package main." || len(reply.ToolCalls) != 0 {
+		t.Errorf("reply = %+v, want the final text answer", reply)
 	}
 }

@@ -32,12 +32,13 @@ func New(baseURL, apiKey, model string) *Client {
 	}
 }
 
-// Chat sends the conversation and returns the assistant's reply
-func (c *Client) Chat(ctx context.Context, msgs []Message) (Message, error) {
+// Chat sends the conversation and optional tool definitions and returns the assistant's reply.
+func (c *Client) Chat(ctx context.Context, msgs []Message, tools []Tool) (Message, error) {
 	body, err := json.Marshal(chatRequest{
 		Model:       c.Model,
 		Messages:    msgs,
 		Temperature: c.Temperature,
+		Tools:       tools,
 	})
 	if err != nil {
 		return Message{}, fmt.Errorf("encode request: %w", err)

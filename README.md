@@ -6,7 +6,7 @@ Design and roadmap: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Requirements
 
-- Go 1.27 or newer (`go version`)
+- Go 1.27.2 or newer (`go version`)
 - [Ollama](https://ollama.com) or any other server that speaks the OpenAI-compatible
   `/chat/completions` API (LM Studio, llama.cpp server, vLLM, ...)
 - A model pulled locally. The default is `qwen3:8b`.
@@ -83,18 +83,18 @@ over the built-in default.
 | Option     | Environment variable | Default                      |
 |------------|----------------------|------------------------------|
 | `-url`     | `ADZE_BASE_URL`      | `http://localhost:11434/v1`  |
-| `-m`       | `ADZE_MODEL`         | `qwen3:8b`                   |
+| `-model`   | `ADZE_MODEL`         | `qwen3:8b`                   |
 | `-key`     | `ADZE_API_KEY`       | empty (not needed locally)   |
 | `-timeout` | —                    | `5m`                         |
 
 Examples:
 
 ```bash
-go run ./cmd/adze -m qwen3:4b "hello"
+go run ./cmd/adze -model qwen3:4b "hello"
 ```
 
 ```bash
-go run ./cmd/adze -url http://localhost:1234/v1 -m qwen3-8b "hello"
+go run ./cmd/adze -url http://localhost:1234/v1 -model qwen3-8b "hello"
 ```
 
 Setting a variable for the current terminal, Windows PowerShell:
@@ -111,9 +111,23 @@ export ADZE_MODEL=qwen3:4b
 
 `go run ./cmd/adze -h` prints every option.
 
+## Read-only tools
+
+Stage 3 adds two tools and support for native tool calls in the
+OpenAI-compatible client. CLI tool execution is scheduled for stage 4.
+
+| Tool | Arguments | Result |
+|------|-----------|--------|
+| `read_file` | `path`, optional `offset` and `limit` | Numbered lines. `offset` is the number of lines to skip. The default page is 200 lines and the result gives the next offset when more lines remain. |
+| `list_dir` | `path` (`.` for the working directory) | Immediate children, sorted by name with directories first and marked with `/`. Skips `.git` and `node_modules`. |
+
+Both tools take paths relative to the working directory and reject paths that
+escape it, including through symbolic links.
+
 ## 4. Tests
 
-Tests use a fake HTTP server, so they need neither Ollama nor a network:
+Tests use a local fake HTTP server and temporary directories. They require
+neither Ollama nor internet access.
 
 ```bash
 go test ./...
@@ -142,7 +156,7 @@ go test ./...
 |---------|-------|
 | `connect: connection refused` | the model server is not running, or `-url` is wrong |
 | `HTTP 404 ... model "x" not found` | the model is not pulled; run `ollama pull x` |
-| `HTTP 400 ... model is required` | the model name reached the server empty; check `-m` and the argument order of `llm.New` |
+| `HTTP 400 ... model is required` | the model name reached the server empty; check `-model` and the argument order of `llm.New` |
 | `flag provided but not defined: -x` | that option does not exist; run with `-h` |
 | `"./..." matched no packages` / `no Go files` | not running from the folder with `go.mod`, or typed `./..` |
 | Answer starts with a long `<think>` block | qwen3's thinking mode; expected for now |
