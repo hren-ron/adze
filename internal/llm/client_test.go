@@ -111,6 +111,58 @@ func TestChatResponses(t *testing.T) {
 	}
 }
 
+// TestChatWithTools checks both directions of the tool protocol: the request
+// carries the tool descriptions, and a tool_calls reply is decoded into the
+// Message instead of being lost.
+func TestChatWithTools(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req chatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("request body is not valid JSON: %v", err)
+		}
+		if len(req.Tools) != 1 {
+			t.Errorf("tools length = %d, want 1", len(req.Tools))
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		tool := req.Tools[0]
+		if tool.Type != "function" || tool.Function.Name != "read_file" {
+			t.Errorf("tool = %+v", tool)
+		}
+		if tool.Function.Description == "" {
+			t.Error("tool description is empty")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"go.mod\"}"}}]},"finish_reason":"tool_calls"}]}`)
+	}))
+	defer srv.Close()
+
+	tools := []Tool{{
+		Type: "function",
+		Function: FunctionDef{
+			Name:        "read_file",
+			Description: "Read a file",
+			Parameters:  json.RawMessage(`{"type":"object"}`),
+		},
+	}}
+	c := New(srv.URL, "", "test-model")
+	msg, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "read go.mod"}}, tools)
+	if err != nil {
+		t.Fatalf("Chat returned an error: %v", err)
+	}
+	if len(msg.ToolCalls) != 1 {
+		t.Fatalf("len(tool_calls) = %d, want 1", len(msg.ToolCalls))
+	}
+	tc := msg.ToolCalls[0]
+	if tc.ID != "call_1" || tc.Function.Name != "read_file" {
+		t.Errorf("tool call = %+v", tc)
+	}
+	if tc.Function.Arguments != `{"path":"go.mod"}` {
+		t.Errorf("arguments = %q", tc.Function.Arguments)
+	}
+}
+
 func TestChatToolCalls(t *testing.T) {
 	const arguments = `{"path":"main.go"}`
 	const result = "1: package main\n(end of file)\n"
@@ -193,5 +245,59 @@ func TestChatToolCalls(t *testing.T) {
 	}
 	if reply.Content != "It declares package main." || len(reply.ToolCalls) != 0 {
 		t.Errorf("reply = %+v, want the final text answer", reply)
+	}
+}
+
+// TestChatWireFormatForToolMessages pins down the JSON field names of the
+// assistant/tool pair. If those names drift, real servers reject the request
+// with HTTP 400, and this test says why.
+func TestChatWireFormatForToolMessages(t *testing.T) {
+	var seen map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&seen); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+	}))
+	defer srv.Close()
+
+	history := []Message{
+		{Role: "user", Content: "read it"},
+		{Role: "assistant", ToolCalls: []ToolCall{{
+			ID: "call_1", Type: "function",
+			Function: FunctionCall{Name: "read_file", Arguments: `{"path":"go.mod"}`},
+		}}},
+		{Role: "tool", ToolCallID: "call_1", Content: "     1\tmodule adze"},
+	}
+	c := New(srv.URL, "", "test-model")
+	if _, err := c.Chat(context.Background(), history, nil); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	msgs, _ := seen["messages"].([]any)
+	if len(msgs) != 3 {
+		t.Fatalf("len(messages) = %d, want 3", len(msgs))
+	}
+
+	assistant, _ := msgs[1].(map[string]any)
+	calls, _ := assistant["tool_calls"].([]any)
+	if len(calls) != 1 {
+		t.Fatalf("assistant.tool_calls = %v, want one entry", assistant["tool_calls"])
+	}
+	call, _ := calls[0].(map[string]any)
+	if call["id"] != "call_1" {
+		t.Errorf("tool call id = %v", call["id"])
+	}
+	fn, _ := call["function"].(map[string]any)
+	if fn["name"] != "read_file" {
+		t.Errorf("function name = %v", fn["name"])
+	}
+
+	toolMsg, _ := msgs[2].(map[string]any)
+	if toolMsg["role"] != "tool" || toolMsg["tool_call_id"] != "call_1" {
+		t.Errorf("tool message = %v", toolMsg)
+	}
+	if _, has := toolMsg["tool_calls"]; has {
+		t.Error("tool message should not carry tool_calls")
 	}
 }
